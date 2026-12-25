@@ -2,6 +2,7 @@
 // The document list is ONLY a starting point: admins edit it from the admin panel afterwards.
 const { one, run, tx, getSetting, setSetting } = require('./db');
 const { hashPassword } = require('./auth');
+const config = require('./config');
 
 // Reusable OCR field definitions (keywords in Bangla and English). Copied into each document type's
 // `extraction_fields` column, where admins can change them per type.
@@ -98,18 +99,48 @@ const DOC_TYPES = [
 const DEMO_USERS = [
   ['Admin', 'admin@jomirdalal.test', 'admin', 'admin123'],
   ['Rahim Developer', 'seller@jomirdalal.test', 'seller', 'password123'],
-  ['Trust Officer Nasrin', 'trust@jomirdalal.test', 'trust', 'password123'],
+  ['Advocate Nasrin Akter', 'advocate@jomirdalal.test', 'advocate', 'password123'],
+  ['Ruma (Transcription)', 'transcriber@jomirdalal.test', 'transcriber', 'password123'],
   ['Karim Buyer', 'buyer@jomirdalal.test', 'buyer', 'password123'],
   ['Sumon Realtor', 'realtor@jomirdalal.test', 'realtor', 'password123'],
+  ['Farhana Realtor', 'realtor2@jomirdalal.test', 'realtor', 'password123'],
 ];
+// Demo realtors work Saturday to Thursday (Bangladesh weekend is Friday), in two blocks.
+const DEMO_HOURS = [6, 0, 1, 2, 3, 4].flatMap((day) => [{ day, start: '10:00', end: '13:00' }, { day, start: '15:00', end: '18:00' }]);
+const DEMO_BIOS = {
+  'realtor@jomirdalal.test': 'Mirpur and Pallabi flats since 2016. I walk every buyer through the papers before the visit.',
+  'realtor2@jomirdalal.test': 'Uttara and Bashundhara apartments. Bangla and English.',
+};
+
+// Development only (SEED_DEMO=1): creates any missing demo account, so older dev databases also get
+// the roles added later (advocate, transcriber, a second realtor), and gives demo realtors their hours.
+async function seedDemoUsers() {
+  let created = 0;
+  for (const [name, email, role, pw] of DEMO_USERS) {
+    const r = await run(`INSERT INTO users(name, email, role, password_hash, phone) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(email) = ?)`,
+      name, email, role, hashPassword(pw), '01700000000', email);
+    created += r.rowCount;
+  }
+  for (const [email, bio] of Object.entries(DEMO_BIOS)) {
+    await run(`INSERT INTO realtor_profiles(user_id, bio, availability, slot_minutes)
+               SELECT id, ?, ?, 60 FROM users WHERE lower(email) = ? AND role = 'realtor' ON CONFLICT (user_id) DO NOTHING`, bio, JSON.stringify(DEMO_HOURS), email);
+  }
+  if (created) console.log(`[seed] SEED_DEMO=1: ${created} demo account(s) created (see README for logins). Development only.`);
+}
 
 async function seed() {
   await tx(async () => {
-    if (!(await one('SELECT id FROM users LIMIT 1'))) {
-      for (const [name, email, role, pw] of DEMO_USERS) {
-        await run('INSERT INTO users(name, email, role, password_hash, phone) VALUES (?,?,?,?,?)', name, email, role, hashPassword(pw), '01700000000');
+    if (config.seedDemo) {
+      await seedDemoUsers();
+    } else if (!(await one('SELECT id FROM users LIMIT 1'))) {
+      const admin = config.initialAdmin;
+      if (admin.email && admin.password) {
+        if (admin.password.length < 12) throw new Error('ADMIN_PASSWORD must be at least 12 characters');
+        await run(`INSERT INTO users(name, email, role, password_hash) VALUES (?,?,'admin',?)`, admin.name, admin.email.toLowerCase(), hashPassword(admin.password));
+        console.log(`[seed] first admin created: ${admin.email.toLowerCase()}. You can remove ADMIN_PASSWORD from the environment now.`);
+      } else {
+        console.warn('[seed] No users yet. Set ADMIN_EMAIL and ADMIN_PASSWORD to create the first admin, or SEED_DEMO=1 for demo accounts (development only).');
       }
-      console.log('[seed] demo users created (see README for logins)');
     }
     if (!(await one('SELECT id FROM document_categories LIMIT 1'))) {
       for (const [i, [name, desc]] of CATEGORIES.entries()) {
@@ -125,6 +156,7 @@ async function seed() {
       console.log('[seed] default document types created');
     }
     if ((await getSetting('report_price')) === null) await setSetting('report_price', 1500);
+    if ((await getSetting('paywall_enabled')) === null) await setSetting('paywall_enabled', '1');
   });
 }
 
